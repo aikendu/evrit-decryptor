@@ -619,35 +619,50 @@ def cmd_watch(args):
     print(f"Output    : {out_dir}")
     print("Press Ctrl-C to stop.\n")
 
-    if args.once:
+    def sweep():
+        """One pass over the app's downloaded books. Returns True if it ran."""
+        if not os.path.exists(DB_PATH):
+            return False
         with open_db() as con:
             for title, path, token, src_dir in downloaded_books(con):
-                latest = max(
-                    (os.stat(os.path.join(r, f)).st_mtime for r, _, fs in os.walk(src_dir) for f in fs),
-                    default=0)
-                if time.time() - latest < interval:
-                    print(f"[{time.strftime('%H:%M:%S')}] still downloading, skipping: {title}")
-                    continue
+                sig = (
+                    sum(os.lstat(os.path.join(r, f)).st_size
+                        for r, _, fs in os.walk(src_dir) for f in fs),
+                    max((os.lstat(os.path.join(r, f)).st_mtime
+                         for r, _, fs in os.walk(src_dir) for f in fs), default=0),
+                )
+                yield title, path, token, src_dir, sig
+
+    def run_once(stability=True):
+        try:
+            for title, path, token, src_dir, sig in sweep():
+                if stability:
+                    latest = sig[1]
+                    if time.time() - latest < interval:
+                        print(f"[{time.strftime('%H:%M:%S')}] still downloading, skipping: {title}")
+                        continue
                 convert(title, path, token, src_dir)
+        except Exception as e:  # app DB may be mid-rebuild; never crash the watcher
+            print(f"[{time.strftime('%H:%M:%S')}] [warn] sweep failed: {e}", file=sys.stderr)
+
+    if args.once:
+        run_once()
         return
 
     seen = {}
     try:
         while True:
-            if os.path.exists(DB_PATH):
-                with open_db() as con:
-                    for title, path, token, src_dir in downloaded_books(con):
-                        sig = (
-                            sum(os.lstat(os.path.join(r, f)).st_size
-                                for r, _, fs in os.walk(src_dir) for f in fs),
-                            max((os.lstat(os.path.join(r, f)).st_mtime
-                                 for r, _, fs in os.walk(src_dir) for f in fs), default=0),
-                        )
-                        if seen.get(path) == sig:
-                            convert(title, path, token, src_dir)
-                            seen.pop(path, None)
-                        else:
-                            seen[path] = sig
+            try:
+                if os.path.exists(DB_PATH):
+                    with open_db() as con:
+                        for title, path, token, src_dir, sig in sweep():
+                            if seen.get(path) == sig:
+                                convert(title, path, token, src_dir)
+                                seen.pop(path, None)
+                            else:
+                                seen[path] = sig
+            except Exception as e:  # never crash-loop on a transient/missing DB
+                print(f"[{time.strftime('%H:%M:%S')}] [warn] sweep failed: {e}", file=sys.stderr)
             time.sleep(interval)
     except KeyboardInterrupt:
         print("\nStopped.")
