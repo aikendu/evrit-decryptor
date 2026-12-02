@@ -1,37 +1,44 @@
-# Evrit EPUB Decryptor
+# Evrit (עברית) EPUB Decryptor
 
-Decrypt ebooks you own from the macOS **Evrit (עברית)** app back into ordinary,
-DRM-free EPUB files — for personal backup and reading on any device or app.
+Create personal, DRM-free backups of **e-vrit / עברית** ebooks you own — as clean,
+standard EPUB files — for reading on any device/app. Works two ways:
 
-> **⚠️ Legal note.** This tool is intended for books you have purchased, for your
-> own personal use (backup and interoperability). Do not use it to redistribute
-> books. You are responsible for complying with your local laws and the store's
-> terms of service.
+* **Online (any OS)** — log in to the e-vrit API with your email + password and
+  fetch + decrypt any book on your shelf. No macOS app needed.
+* **Offline (macOS)** — decrypt books **already downloaded** by the macOS Evrit
+  app, straight from its container. Zero network, zero credentials.
 
-## How it works
+> **⚠️ Legal note.** For books you have **purchased**, for personal backup and
+> interoperability. Don't redistribute books. You are responsible for complying
+> with your local laws and the e-vrit terms of service.
 
-Evrit stores each chapter's `.xhtml` as AES-256-CBC (PKCS#7 padding). The key is:
+## How it works (one unified recipe)
+
+Every chapter `.xhtml` is AES-256-CBC (PKCS#7). Key:
 
 ```
-concat = token + deviceID + sid        # 3 strings, no separators, this order
-key    = sha256(concat).hexdigest()[:32]   # first 32 hex chars, used as 32 ASCII bytes
+concat = token + deviceSerial + rosetaKey      # no separators, this order
+key    = SHA256(concat).hexdigest()[:32]       # first 32 hex chars, as 32 ASCII bytes
+cipher = AES-256-CBC + PKCS7, fixed IV = 722040121a03e922d9c11b22008d1504
 ```
 
-- `token` — per-download, read automatically from the app's SQLite library.
-- `deviceID` and `sid` — per-user secrets from the macOS Keychain (see *Setup*).
-- The IV is a fixed constant hardcoded in the app binary.
+* `token` — **per-download** (offline: read from the app's SQLite DB; online:
+  returned by the API's `GetBook`).
+* `deviceSerial` — your device serial. Online you can reuse your phone's serial
+  or auto-generate + pin one (`--random-device`).
+* `rosetaKey` — a **global, versioned salt** served by e-vrit's Firebase, **the
+  same for every user** (in the macOS app's Keychain it's the `evritSIDKey`
+  item). Auto-fetched; a known value is also bundled as fallback, so **new users
+  don't need to dig secrets out of anything** — online mode just needs a login.
 
-All decryption happens locally on your Mac; nothing is uploaded anywhere.
+Embedded fonts are de-obfuscated (standard IDPF-2008) and `META-INF/encryption.xml`
+is dropped, yielding a standards-compliant EPUB.
 
 ## Requirements
 
-- macOS (uses the Evrit app's container layout)
-- Python 3.8+
-- [pycryptodome](https://pypi.org/project/pycryptodome/)
-
-```bash
-python3 -m pip install pycryptodome
-```
+* Python 3.8+
+* [pycryptodome](https://pypi.org/project/pycryptodome/) — `python3 -m pip install pycryptodome`
+* (optional, macOS offline mode only) the Evrit app installed
 
 ## Install
 
@@ -40,66 +47,51 @@ git clone https://github.com/aikendu/evrit-decryptor.git
 cd evrit-decryptor
 ```
 
-## Setup (once)
-
-Store your two Keychain secrets:
+## Online mode (any OS)
 
 ```bash
-python3 evrit.py setup
+python3 evrit.py login --email you@example.com --random-device   # one-time
+python3 evrit.py list --online                                   # your shelf
+python3 evrit.py fetch 15376                                     # by product id
+python3 evrit.py fetch "שם הספר" --fix-rtl                       # or by title
 ```
 
-You will be prompted for:
+`login` caches your JWT + pinned device serial + rosetaKey in
+`~/.config/evrit/config.json` (mode `600`). Access tokens last ~1 hour; re-run
+`login` when they expire. `--random-device` registers exactly one throwaway
+device (use `--device <your phone's serial>` to avoid using a device slot).
 
-| Prompt | Where to find it |
-|---|---|
-| `deviceID` | macOS Keychain item **`evritDeviceID`** (a UUID) |
-| `sid` | macOS Keychain item **`evritSIDKey`** (a ~58-char base64 string) |
-
-These are saved to `~/.config/evrit/config.json` (permissions `0600`). They are
-**never** embedded in the script and never leave your machine.
-
-## Usage
+## Offline mode (macOS app)
 
 ```bash
-python3 evrit.py list                       # books downloaded in the Evrit app
-python3 evrit.py decrypt "שם הספר"          # decrypt one -> ~/Documents/Evrit/
-python3 evrit.py watch                      # auto-decrypt new downloads (Ctrl-C stops)
+python3 evrit.py setup                     # once: enter your deviceSerial
+python3 evrit.py list                      # books downloaded in the app
+python3 evrit.py decrypt "24 קסמים"        # -> ~/Documents/Evrit/
+python3 evrit.py watch                     # auto-decrypt new local downloads
 ```
 
-- `decrypt` matches a book by id, title, or filename (a case-insensitive substring).
-- Output EPUBs are written to `~/Documents/Evrit/` (override with `--output DIR`).
-- The app's files are never modified; books are copied out and rebuilt.
-- `watch` only decrypts a book once its files stop changing, so half-downloaded
-  books are skipped safely.
-
-## Run the watcher automatically (optional)
-
-Install a launchd agent so the watcher starts at login and converts new
-downloads with zero interaction:
+## Run the offline watcher automatically
 
 ```bash
-./contrib/install_service.sh
-# ...and to remove it later:
-./contrib/uninstall_service.sh
+./contrib/install_service.sh        # launchd agent, starts at login
+./contrib/uninstall_service.sh      # remove it
 ```
 
-Logs are written to `~/.config/evrit/watch.log` (and `.err`).
+Logs: `~/.config/evrit/watch.log` (+ `.err`).
 
 ## Configuration (advanced)
-
-Locations and secrets can be overridden with environment variables:
 
 | Variable | Default |
 |---|---|
 | `EVRIT_CONTAINER` | `~/Library/Containers/com.yit.evrit/Data/Documents` |
 | `EVRIT_CONFIG` | `~/.config/evrit/config.json` |
 | `EVRIT_OUTPUT` | `~/Documents/Evrit` |
-| `EVRIT_DEVICE_ID`, `EVRIT_SID` | read from the config file |
+| `EVRIT_EMAIL` | — |
+| `EVRIT_DEVICE_SERIAL` | (from config) |
 
-> **Implementation note:** the Evrit app holds an advisory lock on its SQLite
-> library while it is running, which can make ordinary reads block. This tool
-> therefore reads the database by copying it to a private temp location first,
-> so it works whether or not the app is open.
+> Note: the Evrit app holds an advisory lock on its SQLite DB while running, so
+> the offline path reads the DB via a private copy — it works whether or not the
+> app is open.
 
 ## License
 
